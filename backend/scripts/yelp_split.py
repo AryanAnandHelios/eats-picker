@@ -67,6 +67,13 @@ def load() -> YelpData:
     )
 
 
+def tagged_review_counts(data: YelpData) -> np.ndarray:
+    """Cuisine-tagged reviews per matrix row (the n in the choice target)."""
+    has_cuisine = np.asarray(data.biz_cuisine.getnnz(axis=1) > 0)
+    n_all = np.bincount(data.users[has_cuisine[data.biz]], minlength=int(data.users.max()) + 1)
+    return n_all[data.matrix_user_ids].astype(float)
+
+
 def split_rows(n_rows: int, seed: int = SEED) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Row indexes (into the user x cuisine matrix) for train, validation, test."""
     perm = np.random.default_rng(seed).permutation(n_rows)
@@ -82,7 +89,8 @@ class HeldOut:
     """Eval users with 20% of their reviews hidden.
 
     users: original user index per eval user (row order of the dense arrays)
-    w, v:  dense (eval users x cuisines) weights and values from VISIBLE reviews
+    w, v:  dense (eval users x cuisines) review counts and mean star deviations
+           from VISIBLE reviews (build_user_cuisine output)
     visible_avg: each user's average star over visible cuisine-tagged reviews
     vis_*: visible reviews; hid_*: hidden reviews (user given as row index)
     """
@@ -90,6 +98,7 @@ class HeldOut:
     w: np.ndarray
     v: np.ndarray
     visible_avg: np.ndarray
+    n_visible: np.ndarray   # visible cuisine-tagged reviews per user
     vis_row: np.ndarray
     vis_biz: np.ndarray
     hid_row: np.ndarray
@@ -118,6 +127,6 @@ def hide_reviews(data: YelpData, eval_user_ids: np.ndarray, seed: int = SEED + 1
     cnt = np.bincount(rows_vis, minlength=eval_user_ids.size)
     tot = np.bincount(rows_vis, weights=s[~hidden].astype(float), minlength=eval_user_ids.size)
     avg = np.divide(tot, cnt, out=np.full(eval_user_ids.size, np.nan), where=cnt > 0)
-    return HeldOut(users=eval_user_ids, w=w, v=v, visible_avg=avg,
+    return HeldOut(users=eval_user_ids, w=w, v=v, visible_avg=avg, n_visible=cnt.astype(float),
                    vis_row=rows_vis, vis_biz=b[~hidden],
                    hid_row=row_of[u[hidden]], hid_biz=b[hidden], hid_stars=s[hidden])

@@ -1,0 +1,61 @@
+{
+  "test_users": 16459,
+  "k": 16,
+  "reg": 200.0,
+  "popularity_weight": 0.6,
+  "pho_nearest": [
+    [
+      "Vietnamese",
+      0.9917423588194583
+    ],
+    [
+      "Hot Pot",
+      0.9150007693327343
+    ],
+    [
+      "Taiwanese",
+      0.9027554279584785
+    ],
+    [
+      "Korean BBQ",
+      0.8951658836890876
+    ],
+    [
+      "Noodles",
+      0.8868976190185238
+    ]
+  ],
+  "ramen_rank_for_pho": 15,
+  "pools": {
+    "all restaurants": {
+      "model": 0.13567654828294687,
+      "taste only": 0.00924567067801585,
+      "quality only": 0.02091282653360728,
+      "highest rated": 0.03067214558262401,
+      "most reviewed": 0.12070736718520693,
+      "users": 13628
+    },
+    "4.0+ and 30+ reviews": {
+      "model": 0.1579486304292175,
+      "taste only": 0.03123133373154706,
+      "quality only": 0.025428790852461813,
+      "highest rated": 0.040959126205307624,
+      "most reviewed": 0.14924481611058965,
+      "users": 11719
+    },
+    "60 most reviewed with 4.0+ and 30+": {
+      "model": 0.40567906669601583,
+      "taste only": 0.3081664098613251,
+      "quality only": 0.3458067356372441,
+      "highest rated": 0.3519700638344706,
+      "most reviewed": 0.38498789346246975,
+      "users": 4543
+    }
+  },
+  "calibration": {
+    "top10_raw_p10": 4.25168653896494,
+    "top10_raw_p90": 5.241576888526311
+  },
+  "check_ramen_near_pho": false,
+  "check_beats_baselines_all_restaurants": true
+}

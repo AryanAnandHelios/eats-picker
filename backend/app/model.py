@@ -4,10 +4,18 @@ The model learns one vector per cuisine. A person's taste is one vector of the
 same length, and how much they should like a cuisine is the dot product of
 the two. See docs/SPEC.md section 5.
 
+* choice_values / choice_weights: the training target (see below).
 * train_als: factorize the user x cuisine matrix (Phase 2, offline).
 * CuisineModel.fold_in: a new person's vector from their signals (ridge
   regression against the fixed cuisine vectors).
 * CuisineModel.raw_score / match_score: score one restaurant for one person.
+
+Training target (changed from the first spec in Phase 2, see docs/SPEC.md):
+the value for person u and cuisine c is how much more often than a typical
+person they choose c, log((count + 1) / (expected + 1)) where expected =
+(their tagged reviews) x (share of all tagged reviews that are c). Trained
+on every cell: a cuisine someone never picked is weak evidence against it.
+Rating deviation alone lost to every baseline and put Ramen 18th for Pho.
 """
 
 from __future__ import annotations
@@ -29,6 +37,12 @@ QUALITY_PRIOR = 4.2      # rating every place is shrunk toward
 QUALITY_PRIOR_N = 50     # how many "virtual reviews" the prior is worth
 QUALITY_WEIGHT = 0.6
 MOOD_BOOST = 0.3
+# Popularity: beta x log(1 + review count). Beta is tuned in Phase 2 and stored
+# in the artifact; the Adventurous answer scales it (spec section 6: it sets how
+# much weight goes to less-reviewed places).
+DEFAULT_POPULARITY_WEIGHT = 0.8
+ADVENTUROUS_POPULARITY = {"usual": 1.5, "sometimes": 1.0, "weird": 0.5}
+CHOICE_SMOOTHING = 1.0
 
 # Signal values from the spec (section 5, fold-in).
 FAVORITE = 1.5
@@ -41,6 +55,23 @@ THIS_OR_THAT_PICK = 1.0
 # ---------------------------------------------------------------------------
 # Training
 # ---------------------------------------------------------------------------
+
+def choice_values(counts: np.ndarray, n_tagged: np.ndarray, rates: np.ndarray,
+                  smoothing: float = CHOICE_SMOOTHING) -> np.ndarray:
+    """log((count + a) / (expected + a)), expected = n_tagged x rate. Dense (users x cuisines).
+
+    Example: a typical user eats Pho in 1% of meals out. Sam has 50 tagged
+    reviews and 6 at pho places: expected 0.5, value log(7 / 1.5) = +1.54.
+    Someone with 50 reviews and none at pho places: log(1 / 1.5) = -0.41.
+    """
+    expected = n_tagged[:, None] * rates[None, :]
+    return np.log((counts + smoothing) / (expected + smoothing))
+
+
+def choice_weights(counts: np.ndarray) -> np.ndarray:
+    """Confidence: 1 for every cell, more for cuisines picked often."""
+    return 1.0 + np.log1p(counts)
+
 
 def _solve_side(weights: np.ndarray, values: np.ndarray, fixed: np.ndarray, reg: float) -> np.ndarray:
     """One ALS half-step.
@@ -116,6 +147,8 @@ class CuisineModel:
     cuisines: tuple[str, ...] = CUISINES
     calib_center: float = 0.0               # raw score that maps to 5.0
     calib_scale: float = 0.25               # raw units per logit unit
+    popularity_weight: float = DEFAULT_POPULARITY_WEIGHT
+    rates: np.ndarray | None = None         # share of tagged reviews per cuisine (training)
     meta: dict = field(default_factory=dict)
 
     def __post_init__(self):
@@ -130,9 +163,11 @@ class CuisineModel:
     # ---- persistence --------------------------------------------------------
     def save(self, path: Path = ARTIFACT) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
+        rates = self.rates if self.rates is not None else np.full(len(self.cuisines), np.nan)
         np.savez(path, vectors=self.vectors.astype(np.float32),
                  cuisines=np.array(self.cuisines), reg=self.reg,
                  calib_center=self.calib_center, calib_scale=self.calib_scale,
+                 popularity_weight=self.popularity_weight, rates=rates,
                  meta=json.dumps(self.meta))
 
     @classmethod
@@ -143,7 +178,10 @@ class CuisineModel:
             raise ValueError("artifact cuisine list differs from app.categories; retrain")
         return cls(vectors=z["vectors"].astype(np.float64), reg=float(z["reg"]),
                    cuisines=cuisines, calib_center=float(z["calib_center"]),
-                   calib_scale=float(z["calib_scale"]), meta=json.loads(str(z["meta"])))
+                   calib_scale=float(z["calib_scale"]),
+                   popularity_weight=float(z["popularity_weight"]),
+                   rates=None if np.isnan(z["rates"]).all() else z["rates"].astype(np.float64),
+                   meta=json.loads(str(z["meta"])))
 
     # ---- taste vector -------------------------------------------------------
     def _idx(self, names: Iterable[str]) -> list[int]:
@@ -186,11 +224,17 @@ class CuisineModel:
         v = self.restaurant_vector(cuisines)
         return 0.0 if v is None else float(user @ v)
 
+    def popularity(self, n_ratings: int | None, adventurous: str = "sometimes") -> float:
+        return (self.popularity_weight * ADVENTUROUS_POPULARITY[adventurous]
+                * math.log1p(max(n_ratings or 0, 0)))
+
     def raw_score(self, user: np.ndarray, cuisines: Iterable[str], rating: float | None,
-                  n_ratings: int | None, mood_match: bool = False) -> float:
-        """raw = personal + 0.6 (quality - 4.2) + 0.3 if it matches tonight's cravings."""
+                  n_ratings: int | None, mood_match: bool = False,
+                  adventurous: str = "sometimes") -> float:
+        """raw = personal + 0.6 (quality - 4.2) + beta log(1 + n) + 0.3 if it matches tonight's cravings."""
         return (self.personal(user, cuisines)
                 + QUALITY_WEIGHT * (quality(rating, n_ratings) - QUALITY_PRIOR)
+                + self.popularity(n_ratings, adventurous)
                 + (MOOD_BOOST if mood_match else 0.0))
 
     def match_score(self, raw: float) -> float:

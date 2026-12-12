@@ -8,14 +8,17 @@ For each held-out user (never trained on):
      the top 10.
 
 Rankers compared:
-  model           personal + 0.6 (quality - 4.2)   (the app's formula)
+  model           personal + 0.6 (quality - 4.2) + beta log(1 + reviews)   (the app's formula)
   taste only      personal                          (what the cuisine vectors add)
+  quality only    0.6 (quality - 4.2)
   highest rated   Yelp stars, ties by review count  (baseline)
   most reviewed   review count                      (baseline)
 
-Two candidate pools are reported:
-  all restaurants         every restaurant in the metro (the spec's wording)
+Three candidate pools are reported:
+  all restaurants         every restaurant in the metro (the spec's wording,
+                          and the pool the Phase 2 check uses)
   4.0+ and 30+ reviews    the same filter the Decider applies to candidates
+  60 most reviewed ...    a short popular list, like Google Nearby Search returns
 
 The 0 to 10 match score calibration is also set here: the raw scores of the
 model's top-10 picks for these users map their 10th percentile to 7 and 90th
@@ -37,7 +40,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from app.model import (  # noqa: E402
     ARTIFACT, QUALITY_PRIOR, QUALITY_WEIGHT, CuisineModel, _solve_side,
-    calibration_from_percentiles, quality,
+    calibration_from_percentiles, choice_values, choice_weights, quality,
 )
 from scripts.yelp_split import HeldOut, YelpData, hide_reviews, load, split_rows  # noqa: E402
 
@@ -135,10 +138,15 @@ def hit_rates(data: YelpData, held: HeldOut, user_vecs: np.ndarray, items: np.nd
 
 def evaluate(data: YelpData, model: CuisineModel, rows: np.ndarray) -> dict:
     held = hide_reviews(data, data.matrix_user_ids[rows])
-    user_vecs = _solve_side(held.w, held.v, model.vectors, model.reg)  # fold-in
+    # Fold-in from the visible 80%, with the same choice target as training.
+    v = choice_values(held.w, held.n_visible, model.rates)
+    user_vecs = _solve_side(choice_weights(held.w), v, model.vectors, model.reg)
     out = {}
-    for name, good in (("all restaurants", False), ("4.0+ and 30+ reviews", True)):
-        rates, top_raw = hit_rates(data, held, user_vecs, model.vectors, good)
+    for name, good, top in (("all restaurants", False, None),
+                            ("4.0+ and 30+ reviews", True, None),
+                            ("60 most reviewed with 4.0+ and 30+", True, 60)):
+        rates, top_raw = hit_rates(data, held, user_vecs, model.vectors, good,
+                                   popular_top=top, pop_weight=model.popularity_weight)
         out[name] = {"rates": rates, "top_raw": top_raw}
     return out
 
@@ -157,14 +165,17 @@ def main() -> int:
     model = CuisineModel.load(ARTIFACT)
     _, _, test_rows = split_rows(data.matrix_user_ids.size)
     print(f"Evaluating on {test_rows.size:,} held-out test users "
-          f"(k={model.k}, reg={model.reg}, trained on {model.meta.get('train_users', '?'):,} other users)")
+          f"(k={model.k}, reg={model.reg}, beta={model.popularity_weight}, "
+          f"trained on {model.meta.get('train_users', '?'):,} other users)")
 
     results = evaluate(data, model, test_rows)
     print_rates(results)
 
     near = model.nearest("Pho", 5)
     ramen_ok = "Ramen" in [c for c, _ in near]
-    print("\n  Pho's 5 nearest cuisines: " + ", ".join(f"{c} ({s:.2f})" for c, s in near))
+    ramen_rank = [c for c, _ in model.nearest("Pho", len(model.cuisines) - 1)].index("Ramen") + 1
+    print("\n  Pho's 5 nearest cuisines: " + ", ".join(f"{c} ({s:.2f})" for c, s in near)
+          + f". Ramen is number {ramen_rank} of {len(model.cuisines) - 1}.")
 
     good = results["4.0+ and 30+ reviews"]
     p10, p90 = np.percentile(good["top_raw"], [10, 90])
@@ -178,8 +189,9 @@ def main() -> int:
     beats = primary["model"] > primary["highest rated"] and primary["model"] > primary["most reviewed"]
     report = {
         "test_users": int(test_rows.size),
-        "k": model.k, "reg": model.reg,
+        "k": model.k, "reg": model.reg, "popularity_weight": model.popularity_weight,
         "pho_nearest": near,
+        "ramen_rank_for_pho": ramen_rank,
         "pools": {p: r["rates"] for p, r in results.items()},
         "calibration": model.meta["calibration"],
         "check_ramen_near_pho": ramen_ok,

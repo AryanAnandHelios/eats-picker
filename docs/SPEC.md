@@ -67,13 +67,14 @@ Restaurants are local and change by city, so the model learns **cuisines**, not 
 A curated list of about 80 cuisine and food types, for example Ramen, Pho, Thai, Sushi, Korean BBQ, Indian, Ethiopian, Mexican, Tacos, Pizza, Burgers, BBQ, Mediterranean, Vegan, Breakfast and Brunch, Bubble Tea, Desserts, Steakhouse. `categories.py` maps Yelp categories and Google place types (such as `ramen_restaurant` or `thai_restaurant`) onto this list.
 
 ### Training (Yelp, numpy/scipy)
-1. For each user with at least 10 restaurant reviews: for each cuisine c, value = mean of (user's star minus that user's average star) over their reviews of businesses tagged c. Confidence weight = number of those reviews.
-2. Factorize the user x cuisine matrix with weighted ALS (k = 16 to 24). Hold out 20% of users for evaluation.
-3. Output: one vector per cuisine. Similar cuisines end up close together (Ramen near Pho, Tacos near Mexican).
+1. For each user with at least 10 restaurant reviews and every cuisine c: value = log((count + 1) / (expected + 1)), where count = their reviews of places tagged c and expected = their tagged reviews × c's share of all tagged reviews. In plain terms: how much more often than a typical person they choose c. Confidence weight = 1 + log(1 + count). Every cell is trained, so a cuisine someone never picks counts as weak evidence against it.
+2. Factorize the user x cuisine matrix with weighted ALS (k = 16 to 24). Hold out 20% of users for evaluation. Pick k and regularization on a separate validation group by hit rate at 10, taking the simplest setting within one standard error of the best.
+3. Output: one vector per cuisine. Similar cuisines end up close together (Tacos near Mexican, Burgers near Hot Dogs).
+4. Changed in Phase 2 (decided with Aryan): the first version used the mean of (star minus the user's average star) per cuisine. On validation users it lost badly to the "most reviewed" baseline (about 2% vs 14% hit rate at 10), predicted hidden ratings no better than guessing each person's average, and put Ramen 18th for Pho. Choice carries much more signal than rating level.
 
 ### A person's taste vector (fold-in)
 Ridge regression against the cuisine vectors, using every signal they gave (section 6):
-- Imported review: (their rating minus their average), applied to the restaurant's cuisines.
+- Imported review: (their rating minus their average), applied to the restaurant's cuisines. Revisit in Phase 4: the vectors now measure choice, so a visit itself is also a positive signal.
 - Favorite spot: +1.5. Spot they didn't like: -1.5.
 - Cuisine chip: love +1.0, skip -1.5.
 - This-or-that: the picked dish's cuisines +1.0. **The unpicked dish gets no penalty**, since not picking something isn't disliking it (lesson from the movie app).
@@ -82,14 +83,25 @@ Ridge regression against the cuisine vectors, using every signal they gave (sect
 - Restaurant vector = mean of its cuisine vectors.
 - personal = u · v_r
 - quality = Google rating shrunk toward 4.2 by review count: (n × rating + 50 × 4.2) / (n + 50)
-- raw = personal + 0.6 × (quality - 4.2) + mood boost (+0.3 if it matches tonight's cravings)
-- Match score (0 to 10) = a fixed sigmoid calibration of raw, set during Phase 2 so typical good matches land between 7 and 9.
+- popularity = β × log(1 + review count). β is tuned in Phase 2 (0.6) and scaled by the Adventurous answer: "I order my usual" × 1.5, "Sometimes" × 1.0, "Always the weird thing" × 0.5. Added in Phase 2: without it the model lost to "most reviewed" on every candidate pool.
+- raw = personal + 0.6 × (quality - 4.2) + popularity + mood boost (+0.3 if it matches tonight's cravings)
+- Match score (0 to 10) = a fixed sigmoid calibration of raw, set during Phase 2 so typical good matches land between 7 and 9. Set on Yelp review counts; Google counts usually run higher, which raises the popularity term, so recheck the calibration on real West Lafayette candidates in Phase 4.
 
 ### Your Spots
 Filters first: diet, budget, distance, open at the chosen time, not visited (from imports). Then rank, with at most 3 of the same cuisine in the 10. Reason line: the imported or favorite spot with the largest contribution ("Because you loved Ramen Dojo"), or the top cuisine ("Because you love spicy Thai").
 
 ### Evaluation (interview talking point)
-On held-out Yelp users, hide 20% of their reviews, then rank all restaurants in the same metro. Report hit rate at 10 against two baselines: highest rated nearby, and most reviewed nearby. Report honestly even if a baseline is close.
+On held-out Yelp users, hide 20% of their reviews, then rank all restaurants in the same metro. Report hit rate at 10 against two baselines: highest rated nearby, and most reviewed nearby. Report honestly even if a baseline is close. A hit is a hidden review rated 4 or 5 stars landing in the top 10. Also report two smaller pools: places rated 4.0+ with 30+ reviews (the Decider's filter), and the 60 most reviewed of those (like the short list Nearby Search returns).
+
+Phase 2 result (16,459 test users, run once; `backend/artifacts/phase2_report.json`):
+
+| Pool | Model | Most reviewed | Highest rated | Taste only |
+|---|---|---|---|---|
+| All restaurants in the metro | 13.6% | 12.1% | 3.1% | 0.9% |
+| 4.0+ and 30+ reviews | 15.8% | 14.9% | 4.1% | 3.1% |
+| 60 most reviewed of those | 40.6% | 38.5% | 35.2% | 30.8% |
+
+The model beats both baselines, by 0.9 to 2.1 points. Popularity does most of the work on the whole-city pools; taste matters most on the short list, where every place is already popular. Ramen is 15th of 79 for Pho (its 5 nearest: Vietnamese, Hot Pot, Taiwanese, Korean BBQ, Noodles), so that check did not pass.
 
 ## 6. Getting a person's taste
 

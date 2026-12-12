@@ -9,6 +9,8 @@ from app.model import (
     Signal,
     _solve_side,
     calibration_from_percentiles,
+    choice_values,
+    choice_weights,
     quality,
     train_als,
     weighted_rmse,
@@ -91,11 +93,37 @@ def test_raw_score_formula():
     u = m.fold_in([Signal(("Pho",), CHIP_LOVE)])
     personal = float(u @ m.vectors[[CUISINES.index("Pho"), CUISINES.index("Vietnamese")]].mean(axis=0))
     q = quality(4.5, 300)
-    assert m.raw_score(u, ["Pho", "Vietnamese"], 4.5, 300) == pytest.approx(personal + 0.6 * (q - 4.2))
+    pop = m.popularity_weight * np.log1p(300)
+    assert m.raw_score(u, ["Pho", "Vietnamese"], 4.5, 300) == pytest.approx(personal + 0.6 * (q - 4.2) + pop)
     assert m.raw_score(u, ["Pho", "Vietnamese"], 4.5, 300, mood_match=True) == pytest.approx(
-        personal + 0.6 * (q - 4.2) + 0.3)
-    # A place with no known cuisine is scored on quality only.
-    assert m.raw_score(u, ["restaurant"], 4.5, 300) == pytest.approx(0.6 * (q - 4.2))
+        personal + 0.6 * (q - 4.2) + pop + 0.3)
+    # A place with no known cuisine is scored on quality and popularity only.
+    assert m.raw_score(u, ["restaurant"], 4.5, 300) == pytest.approx(0.6 * (q - 4.2) + pop)
+
+
+def test_adventurous_scales_popularity():
+    m = _model()
+    usual, sometimes, weird = (m.popularity(1000, a) for a in ("usual", "sometimes", "weird"))
+    assert usual > sometimes > weird > 0
+    assert sometimes == pytest.approx(m.popularity_weight * np.log1p(1000))
+    assert m.popularity(None) == 0.0 and m.popularity(0) == 0.0
+    # A hidden gem can beat a famous place for an adventurous person, not for a creature of habit.
+    u = np.zeros(m.k)
+    gem = lambda a: m.raw_score(u, [], 4.8, 40, adventurous=a)
+    famous = lambda a: m.raw_score(u, [], 4.3, 3000, adventurous=a)
+    assert famous("usual") - gem("usual") > famous("weird") - gem("weird")
+
+
+def test_choice_values_worked_example():
+    # Sam: 50 tagged reviews, 6 at pho places, 0 at burger places. Pho is 1% of all
+    # tagged reviews, Burgers 8%.
+    rates = np.array([0.01, 0.08])
+    v = choice_values(np.array([[6.0, 0.0]]), np.array([50.0]), rates)
+    assert v[0, 0] == pytest.approx(np.log(7 / 1.5))   # +1.54: picks Pho far more than typical
+    assert v[0, 1] == pytest.approx(np.log(1 / 5.0))   # -1.61: expected 4 burger visits, had none
+    # Exactly typical behavior is neutral.
+    assert choice_values(np.array([[4.0]]), np.array([50.0]), np.array([0.08]))[0, 0] == pytest.approx(0.0)
+    np.testing.assert_allclose(choice_weights(np.array([0.0, 6.0])), [1.0, 1.0 + np.log(7)])
 
 
 def test_calibration_maps_percentiles():
@@ -122,8 +150,11 @@ def test_nearest_excludes_self_and_finds_twin():
 def test_save_load_roundtrip(tmp_path):
     m = _model()
     m.calib_center, m.calib_scale, m.meta = 0.1, 0.3, {"k": 4}
+    m.popularity_weight, m.rates = 0.7, np.linspace(0.001, 0.05, len(CUISINES))
     p = tmp_path / "v.npz"
     m.save(p)
     m2 = CuisineModel.load(p)
     np.testing.assert_allclose(m2.vectors, m.vectors, rtol=1e-6)
     assert (m2.reg, m2.calib_center, m2.calib_scale, m2.meta) == (1.0, 0.1, 0.3, {"k": 4})
+    assert m2.popularity_weight == 0.7
+    np.testing.assert_allclose(m2.rates, m.rates)
