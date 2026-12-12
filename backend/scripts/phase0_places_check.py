@@ -1,6 +1,9 @@
 """Phase 0 check: print 5 restaurants near Purdue and the SKU each call used.
 
 Run from the backend folder:  .venv/bin/python scripts/phase0_places_check.py
+
+In a Claude Code cloud session the key is injected by the proxy, so run:
+    GOOGLE_PLACES_KEY=proxy-injected .venv/bin/python scripts/phase0_places_check.py
 """
 
 from __future__ import annotations
